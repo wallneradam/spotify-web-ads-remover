@@ -25,6 +25,43 @@ startObserving();
 document.dispatchEvent(new CustomEvent('updateCounter', {detail: 0}));
 
 var statesManipuationQueue = new PromiseQueue();
+var futureStateReferences = new Map();
+
+function stateReferenceKey(reference)
+{
+    if (reference == null) return null;
+    return JSON.stringify([reference.state_machine_id, reference.state_id, reference.paused]);
+}
+
+function rememberFutureStateReference(request)
+{
+    var reference = request.state_ref;
+    if (reference == null || request.debug_source == "track_data_finalized") return;
+
+    var parts = typeof reference.state_id == "string" ? reference.state_id.split("+") : [];
+    if (parts.length != 3 || parts[0] != "_future_")
+    {
+        futureStateReferences.delete(stateReferenceKey(reference));
+        return;
+    }
+
+    var serverReference = {...reference, state_machine_id: parts[1], state_id: parts[2]};
+    var key = stateReferenceKey(serverReference);
+    futureStateReferences.delete(key);
+    futureStateReferences.set(key, {...reference});
+    if (futureStateReferences.size > 64)
+        futureStateReferences.delete(futureStateReferences.keys().next().value);
+}
+
+function restoreFutureStatePredecessor(command)
+{
+    var reference = futureStateReferences.get(stateReferenceKey(command.prev_state_ref));
+    if (reference == null) return;
+
+    // The SDK compares the predecessor against its synthetic client reference.
+    command.prev_state_ref = {...command.prev_state_ref, ...reference};
+    console.log("SpotiAds: Restored matching future-state predecessor for replacement");
+}
 
 
 //
@@ -42,6 +79,7 @@ window.fetch = function(url, init)
             clientToken = init.headers["client-token"];
 
         var request = JSON.parse(init.body);
+        rememberFutureStateReference(request);
         if (request["state_ref"]["state_id"].includes("future_"))
         {
             console.log("SpotiAds: Changing Spotify's states request to reflect future state machine");
@@ -168,6 +206,7 @@ wsHook.after = function(messageEvent, url)
                     //       which will cause Spotify to request /state_conflict. see _rejectState(). Is it our fault?
 
                     payload["state_machine"] = await manipulateStateMachine(stateMachine, currentStateIndex, true, "web_socket_replace_state");
+                    restoreFutureStatePredecessor(payload);
                     data.payloads[i] = payload;
 
                     isWebScoketInterceptionWorking = true;
@@ -285,6 +324,7 @@ function onStatesFetchResponseReceived(url, init, responseBody)
                         //       which will cause Spotify to request /state_conflict. see _rejectState(). Is it our fault?
 
                         data["commands"][key]["state_machine"] = await manipulateStateMachine(stateMachine, currentStateIndex, true, "state_conflict_replace_state_command");
+                        restoreFutureStatePredecessor(data["commands"][key]);
             
                     }                    
                 }

@@ -14,7 +14,10 @@ Possibly [here](https://github.com/tomer8007/spotify-web-ads-remover/pull/2) and
 
 The final state-restoration request is awaited before state manipulation finishes.
 This keeps the next queued operation from starting while restoration is still in
-flight. The upstream state manipulation algorithm is otherwise unchanged.
+flight. Matching replacement predecessors are translated back from the server's future
+state reference to the synthetic reference held by the SDK. Machine ID, state ID
+and paused state must all match; unrelated predecessors keep their normal stale
+command rejection. Ended-track finalization does not change the active alias.
 
 Run the focused regression tests with Node.js 18 or later:
 

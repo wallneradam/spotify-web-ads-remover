@@ -79,6 +79,7 @@ window.fetch = function(url, init)
             clientToken = init.headers["client-token"];
 
         var request = JSON.parse(init.body);
+        var requestedStateId = request["state_ref"]["state_id"];
         rememberFutureStateReference(request);
         if (request["state_ref"]["state_id"].includes("future_"))
         {
@@ -98,7 +99,7 @@ window.fetch = function(url, init)
         return originalFetch.call(window, fetchArguments.url, fetchArguments.init).then(function(response)
         {
             // TODO: what do we do  on 429 here?
-            var modifiedResponse = onStatesFetchResponseReceived(url, init, response);
+            var modifiedResponse = onStatesFetchResponseReceived(url, init, response, requestedStateId);
             return modifiedResponse;
         });
 
@@ -258,7 +259,7 @@ wsHook.after = function(messageEvent, url)
     return statesManipuationQueue.enqueue(promise, messageEvent);
 }
 
-function onStatesFetchResponseReceived(url, init, responseBody)
+function onStatesFetchResponseReceived(url, init, responseBody, requestedStateId)
 {
     var requestBody = init.body;
     var request = JSON.parse(requestBody);
@@ -284,7 +285,7 @@ function onStatesFetchResponseReceived(url, init, responseBody)
                 var currentStateIndex = updatedStateRef["state_index"];
                 var debug_source = request["debug_source"];
     
-                data["state_machine"] = await manipulateStateMachine(stateMachine, currentStateIndex, false, debug_source);
+                data["state_machine"] = await manipulateStateMachine(stateMachine, currentStateIndex, false, debug_source, requestedStateId);
 
                 // if (debug_source == "modify_current_state")
                 // {
@@ -323,7 +324,7 @@ function onStatesFetchResponseReceived(url, init, responseBody)
                         // TODO: it's possible that data["commands"][key]["prev_state_ref"] will be different that the current state machine, states will be rejected,
                         //       which will cause Spotify to request /state_conflict. see _rejectState(). Is it our fault?
 
-                        data["commands"][key]["state_machine"] = await manipulateStateMachine(stateMachine, currentStateIndex, true, "state_conflict_replace_state_command");
+                        data["commands"][key]["state_machine"] = await manipulateStateMachine(stateMachine, currentStateIndex, true, "state_conflict_replace_state_command", requestedStateId);
                         restoreFutureStatePredecessor(data["commands"][key]);
             
                     }                    
@@ -349,7 +350,7 @@ function onStatesFetchResponseReceived(url, init, responseBody)
     return responseBody;
 }
 
-async function manipulateStateMachine(stateMachine, startingStateIndex, isReplacingState, debug_source="")
+async function manipulateStateMachine(stateMachine, startingStateIndex, isReplacingState, debug_source="", requestedStateId)
 {
     var didRequestFutureStates = false;
 
@@ -517,6 +518,11 @@ async function manipulateStateMachine(stateMachine, startingStateIndex, isReplac
     while (removedAds);
 
     stateMachine = tryToRemoveAdTracks(stateMachine);
+
+    if (requestedStateId != null)
+    {
+        stateMachine["states"][startingStateIndex]["state_id"] = requestedStateId;
+    }
 
     currentTracks = stateMachine["tracks"];
 

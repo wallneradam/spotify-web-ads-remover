@@ -142,6 +142,7 @@ test('conflict recovery uses the SDK predecessor for a translated future state',
     assert.equal(f.acceptedBySDK(result.commands[0].prev_state_ref), true,
         'A recovered music command must load instead of generating another state_conflict');
     assert.equal(result.commands[0].state_machine.tracks[0].metadata.uri, 'spotify:track:next');
+    assert.equal(result.commands[0].state_machine.states[2].state_id, f.client.state_id);
     assert.equal(f.client.state_id, '_future_+music-machine+music-state');
 });
 

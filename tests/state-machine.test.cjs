@@ -99,7 +99,7 @@ function replacementFixture() {
         document: { documentElement: {}, dispatchEvent() {} }, setTimeout() {},
         wsHook: {}, window: { fetch: async (url, init) => {
             requests.push({ url, body: JSON.parse(init.body) });
-            return { status: 200, json: async () => structuredClone(response) };
+            return new Response(JSON.stringify(response));
         } }
     });
     const injected = path.join(__dirname, '..', 'injected');
@@ -116,12 +116,12 @@ function replacementFixture() {
             states: [0, 1, 2].map(index => ({ state_id: `next-${index}`, track: 0,
                 transitions: { advance: null }, restrictions: {}, disallow_seeking: false }))
         } });
-    const fetchState = async (ref, source = 'progress', commands) => {
+    const fetchState = async (ref, source = 'progress', commands, reader = 'json') => {
         response = commands ? { commands } : {};
         const result = await context.window.fetch('https://spclient.wg.spotify.com/track-playback/v1/devices/test/' +
             (commands ? 'state_conflict' : 'state'), { method: 'PUT', headers: {},
             body: JSON.stringify({ state_ref: ref, debug_source: source, rejected_state_refs: [] }) });
-        return result.json();
+        return result[reader]();
     };
     const socketCommand = async previous => {
         const event = { data: JSON.stringify({ payloads: [command(previous)] }) };
@@ -211,4 +211,19 @@ test('alias history remains bounded and retains the newest reference', async () 
     assert.deepEqual(old.prev_state_ref, f.server);
     const newest = await f.socketCommand({ ...f.server, state_id: 'other-63' });
     assert.equal(newest.prev_state_ref.state_id, '_future_+music-machine+other-63');
+});
+
+test('text reader receives the rewritten playback state', async () => {
+    const f = replacementFixture();
+    const result = JSON.parse(await f.fetchState(f.client, 'progress', [f.command(f.server)], 'text'));
+    assert.equal(result.commands[0].state_machine.states[2].state_id, f.client.state_id);
+    assert.ok(f.acceptedBySDK(result.commands[0].prev_state_ref));
+});
+
+test('updates without a state ID reach the original fetch', async () => {
+    const f = replacementFixture();
+    for (const reference of [null, {}, undefined]) {
+        assert.deepEqual(await f.fetchState(reference, 'video_visibility_changed'), {});
+    }
+    assert.equal(f.requests.length, 3);
 });

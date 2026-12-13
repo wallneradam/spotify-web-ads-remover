@@ -79,9 +79,11 @@ window.fetch = function(url, init)
             clientToken = init.headers["client-token"];
 
         var request = JSON.parse(init.body);
-        var requestedStateId = request["state_ref"]["state_id"];
+        var requestedStateId = request.state_ref?.state_id;
+        if (typeof requestedStateId != "string")
+            return originalFetch.call(window, url, init);
         rememberFutureStateReference(request);
-        if (request["state_ref"]["state_id"].includes("future_"))
+        if (requestedStateId.includes("future_"))
         {
             console.log("SpotiAds: Changing Spotify's states request to reflect future state machine");
 
@@ -264,13 +266,16 @@ function onStatesFetchResponseReceived(url, init, responseBody, requestedStateId
     var requestBody = init.body;
     var request = JSON.parse(requestBody);
 
-    var originalJsonPromise = responseBody.json();
-    responseBody.json = function(request)
+    var originalTextPromise = responseBody.clone().text();
+    var processedJsonPromise;
+    responseBody.json = function()
     {
         var promise = async function() {
         
-        return originalJsonPromise.then(async function(data)
+        return originalTextPromise.then(async function(text)
         {
+            var data = JSON.parse(text);
+            if (data == null) return data;
             var stateMachine = data["state_machine"];           
             var updatedStateRef = data["updated_state_ref"];    
 
@@ -338,15 +343,24 @@ function onStatesFetchResponseReceived(url, init, responseBody, requestedStateId
         }).catch(function(reason)
         {
             console.error(reason);
-            return originalJsonPromise;
+            return originalTextPromise.then(JSON.parse);
         });
 
         };
 
-        return statesManipuationQueue.enqueue(promise, null);
+        if (!processedJsonPromise)
+            processedJsonPromise = statesManipuationQueue.enqueue(promise, null);
+        return processedJsonPromise;
+    };
 
-    }.bind(this, request);
-    
+    responseBody.text = function()
+    {
+        return responseBody.json().then(JSON.stringify).catch(function()
+        {
+            return originalTextPromise;
+        });
+    };
+
     return responseBody;
 }
 

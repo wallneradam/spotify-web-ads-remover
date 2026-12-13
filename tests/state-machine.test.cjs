@@ -116,8 +116,8 @@ function replacementFixture() {
             states: [0, 1, 2].map(index => ({ state_id: `next-${index}`, track: 0,
                 transitions: { advance: null }, restrictions: {}, disallow_seeking: false }))
         } });
-    const fetchState = async (ref, source = 'progress', commands, reader = 'json') => {
-        response = commands ? { commands } : {};
+    const fetchState = async (ref, source = 'progress', commands, reader = 'json', update = {}) => {
+        response = commands ? { commands } : update;
         const result = await context.window.fetch('https://spclient.wg.spotify.com/track-playback/v1/devices/test/' +
             (commands ? 'state_conflict' : 'state'), { method: 'PUT', headers: {},
             body: JSON.stringify({ state_ref: ref, debug_source: source, rejected_state_refs: [] }) });
@@ -142,8 +142,30 @@ test('conflict recovery uses the SDK predecessor for a translated future state',
     assert.equal(f.acceptedBySDK(result.commands[0].prev_state_ref), true,
         'A recovered music command must load instead of generating another state_conflict');
     assert.equal(result.commands[0].state_machine.tracks[0].metadata.uri, 'spotify:track:next');
-    assert.equal(result.commands[0].state_machine.states[2].state_id, f.client.state_id);
+    assert.equal(result.commands[0].state_machine.states[2].state_id, 'next-2');
     assert.equal(f.client.state_id, '_future_+music-machine+music-state');
+});
+
+test('regular state updates still retain the requested client ID', async () => {
+    const f = replacementFixture();
+    const update = await f.fetchState(f.client, 'progress', null, 'json', {
+        state_machine: f.command(f.client).state_machine, updated_state_ref: { state_index: 2 }
+    });
+    assert.equal(update.state_machine.states[update.updated_state_ref.state_index].state_id, f.client.state_id);
+});
+
+test('modify_current_state after conflict recovery addresses the selected song', async () => {
+    const f = replacementFixture();
+    const result = await f.fetchState(f.client, 'state_conflict', [f.command(f.server)]);
+    const { state_machine: machine, state_ref: target } = result.commands[0];
+    await f.fetchState({
+        state_machine_id: machine.state_machine_id,
+        state_id: machine.states[target.state_index].state_id,
+        paused: target.paused
+    }, 'modify_current_state');
+    assert.deepEqual(f.requests.at(-1).body.state_ref, {
+        state_machine_id: 'replacement', state_id: 'next-2', paused: false
+    });
 });
 
 test('dealer replacement uses the SDK predecessor for a translated future state', async () => {
@@ -216,7 +238,7 @@ test('alias history remains bounded and retains the newest reference', async () 
 test('text reader receives the rewritten playback state', async () => {
     const f = replacementFixture();
     const result = JSON.parse(await f.fetchState(f.client, 'progress', [f.command(f.server)], 'text'));
-    assert.equal(result.commands[0].state_machine.states[2].state_id, f.client.state_id);
+    assert.equal(result.commands[0].state_machine.states[2].state_id, 'next-2');
     assert.ok(f.acceptedBySDK(result.commands[0].prev_state_ref));
 });
 

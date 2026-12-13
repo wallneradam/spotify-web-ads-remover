@@ -326,10 +326,8 @@ function onStatesFetchResponseReceived(url, init, responseBody, requestedStateId
                     if (commandType == "replace_state")
                     {
 
-                        // TODO: it's possible that data["commands"][key]["prev_state_ref"] will be different that the current state machine, states will be rejected,
-                        //       which will cause Spotify to request /state_conflict. see _rejectState(). Is it our fault?
-
-                        data["commands"][key]["state_machine"] = await manipulateStateMachine(stateMachine, currentStateIndex, true, "state_conflict_replace_state_command", requestedStateId);
+                        // The request identifies the predecessor. The replacement owns its target ID.
+                        data["commands"][key]["state_machine"] = await manipulateStateMachine(stateMachine, currentStateIndex, true, "state_conflict_replace_state_command");
                         restoreFutureStatePredecessor(data["commands"][key]);
             
                     }                    

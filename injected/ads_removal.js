@@ -33,24 +33,31 @@ function stateReferenceKey(reference)
     return JSON.stringify([reference.state_machine_id, reference.state_id, reference.paused]);
 }
 
-function rememberFutureStateReference(request)
+// A regular /state response advances the server machine, but the SDK keeps
+// the synthetic state ID. Its embedded IDs only describe the first machine.
+var updatedFutureStates = new Map();
+
+function rememberReference(map, key, value)
 {
-    var reference = request.state_ref;
-    if (reference == null || request.debug_source == "track_data_finalized") return;
+    map.delete(key);
+    map.set(key, value);
+    if (map.size > 64) map.delete(map.keys().next().value);
+}
 
-    var parts = typeof reference.state_id == "string" ? reference.state_id.split("+") : [];
-    if (parts.length != 3 || parts[0] != "_future_")
-    {
-        futureStateReferences.delete(stateReferenceKey(reference));
-        return;
-    }
+function serverState(machine, state)
+{
+    var parts = state.split("+");
+    if (parts.length != 3 || parts[0] != "_future_") return null;
+    return updatedFutureStates.get(JSON.stringify([machine, state])) ??
+        {state_machine_id: parts[1], state_id: parts[2]};
+}
 
-    var serverReference = {...reference, state_machine_id: parts[1], state_id: parts[2]};
-    var key = stateReferenceKey(serverReference);
-    futureStateReferences.delete(key);
-    futureStateReferences.set(key, {...reference});
-    if (futureStateReferences.size > 64)
-        futureStateReferences.delete(futureStateReferences.keys().next().value);
+function rememberUpdatedMusicState(machine, state, alias, paused)
+{
+    var client = {state_machine_id: machine, state_id: alias, paused};
+    var server = {state_machine_id: machine, state_id: state};
+    rememberReference(updatedFutureStates, JSON.stringify([machine, alias]), server);
+    rememberReference(futureStateReferences, stateReferenceKey({...server, paused}), client);
 }
 
 function restoreFutureStatePredecessor(command)
@@ -82,17 +89,17 @@ window.fetch = function(url, init)
         var requestedStateId = request.state_ref?.state_id;
         if (typeof requestedStateId != "string")
             return originalFetch.call(window, url, init);
-        rememberFutureStateReference(request);
-        if (requestedStateId.includes("future_"))
+        var reference = request.state_ref;
+        var server = serverState(reference.state_machine_id, requestedStateId);
+        if (request.debug_source != "track_data_finalized")
+        {
+            if (server) rememberReference(futureStateReferences, stateReferenceKey({...reference, ...server}), {...reference});
+            else futureStateReferences.delete(stateReferenceKey(reference));
+        }
+        if (server)
         {
             console.log("SpotiAds: Changing Spotify's states request to reflect future state machine");
-
-            var stateMachineId = request["state_ref"]["state_id"].split("+")[1];
-            var stateId = request["state_ref"]["state_id"].split("+")[2];
-
-            request["state_ref"]["state_id"] = stateId;
-            request["state_ref"]["state_machine_id"] = stateMachineId;
-
+            Object.assign(reference, server);
             init.body = JSON.stringify(request);
         }
 
@@ -290,17 +297,15 @@ function onStatesFetchResponseReceived(url, init, responseBody, requestedStateId
                 var currentStateIndex = updatedStateRef["state_index"];
                 var debug_source = request["debug_source"];
     
+                var current = stateMachine.states[currentStateIndex];
+                var machine = stateMachine.state_machine_id;
+                var state = current?.state_id;
+                var musicUpdate = requestedStateId?.startsWith("_future_+") && debug_source != "track_data_finalized" &&
+                    machine && state && stateMachine.tracks[current.track]?.metadata?.uri?.startsWith("spotify:track:");
                 data["state_machine"] = await manipulateStateMachine(stateMachine, currentStateIndex, false, debug_source, requestedStateId);
+                if (musicUpdate && data.state_machine.state_machine_id === machine)
+                    rememberUpdatedMusicState(machine, state, requestedStateId, updatedStateRef.paused ?? request.state_ref.paused);
 
-                // if (debug_source == "modify_current_state")
-                // {
-                //     // HACKKKKKKKKKKKKK
-                //     debugger;
-                //     console.log("SpotiAds: Dropping modify_current_state states update response to prevent races between state machine updating.");
-                //     //data["state_machine"]["state_machine_id"] = "hrepsh";
-                //     return data;
-                // }
-    
                 isFetchInterceptionWorking = true;
             }
             else
@@ -650,12 +655,12 @@ function shortenedState(state, track)
 
 async function getStates(stateMachineId, startingStateId, maxRetries = 3)
 {
-    if (startingStateId.includes("future_"))
+    var server = serverState(stateMachineId, startingStateId);
+    if (server)
     {
         console.log("SpotiAds: getStates: changing request to reflect future state machine");
-
-        stateMachineId = startingStateId.split("+")[1];
-        startingStateId = startingStateId.split("+")[2];
+        stateMachineId = server.state_machine_id;
+        startingStateId = server.state_id;
     }
 
     var statesUrl = "https://spclient.wg.spotify.com/track-playback/v1/devices/" + deviceId + "/state";

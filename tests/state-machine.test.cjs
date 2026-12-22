@@ -123,15 +123,15 @@ function replacementFixture() {
             body: JSON.stringify({ state_ref: ref, debug_source: source, rejected_state_refs: [] }) });
         return result[reader]();
     };
-    const socketCommand = async previous => {
-        const event = { data: JSON.stringify({ payloads: [command(previous)] }) };
+    const socketCommand = async (previous, payload = command(previous)) => {
+        const event = { data: JSON.stringify({ payloads: [payload] }) };
         return JSON.parse((await context.wsHook.after(event)).data).payloads[0];
     };
     // Spotify's _isCurrentStateRef compares all three fields without alias normalization.
     const acceptedBySDK = (previous, current = client) =>
         previous.state_machine_id === current.state_machine_id &&
         previous.state_id === current.state_id && previous.paused === current.paused;
-    return { requests, client, server, command, fetchState, socketCommand, acceptedBySDK };
+    return { requests, client, server, command, fetchState, socketCommand, acceptedBySDK, getStates: context.getStates };
 }
 
 test('conflict recovery uses the SDK predecessor for a translated future state', async () => {
@@ -248,4 +248,61 @@ test('updates without a state ID reach the original fetch', async () => {
         assert.deepEqual(await f.fetchState(reference, 'video_visibility_changed'), {});
     }
     assert.equal(f.requests.length, 3);
+});
+
+async function advanceMusic(f, client, source, machine, stateID) {
+    const next = f.command(client).state_machine;
+    next.state_machine_id = machine;
+    next.states[2].state_id = stateID;
+    const update = await f.fetchState(client, source, null, 'json', {
+        state_machine: next, updated_state_ref: { state_index: 2, paused: false }
+    });
+    return { state_machine_id: update.state_machine.state_machine_id,
+        state_id: update.state_machine.states[2].state_id, paused: false };
+}
+
+test('Pause after an ad and two music updates matches the SDK without conflict or reload', async () => {
+    const f = replacementFixture();
+    const started = await advanceMusic(f, f.client, 'started_playing', 'started', 'playing');
+    const current = await advanceMusic(f, started, 'played_threshold_reached', 'threshold', 'active');
+    const previous = { state_machine_id: 'threshold', state_id: 'active', paused: false };
+    const pause = f.command(previous);
+    pause.state_ref.paused = true;
+    pause.state_machine.states[2].initial_playback_position = 191000;
+    const received = await f.socketCommand(previous, pause);
+    assert.ok(f.acceptedBySDK(received.prev_state_ref, current), 'SDK must accept the Pause predecessor');
+    assert.equal(received.state_ref.paused, true);
+    assert.deepEqual(received.state_machine, pause.state_machine);
+    assert.equal(f.requests.length, 2);
+});
+
+test('outgoing reports follow the refreshed server state even when paused', async () => {
+    const f = replacementFixture();
+    const current = await advanceMusic(f, f.client, 'started_playing', 'started', 'playing');
+    await f.fetchState({ ...current, paused: true }, 'pause');
+    assert.deepEqual(f.requests.at(-1).body.state_ref,
+        { state_machine_id: 'started', state_id: 'playing', paused: true });
+    await f.fetchState(f.client, 'track_data_finalized');
+    assert.deepEqual(f.requests.at(-1).body.state_ref, f.server);
+});
+
+test('a late finalization cannot replace the active Pause predecessor', async () => {
+    const f = replacementFixture();
+    const current = await advanceMusic(f, f.client, 'started_playing', 'started', 'playing');
+    const previous = { state_machine_id: 'started', state_id: 'playing', paused: false };
+    await advanceMusic(f, { ...f.client, state_id: '_future_+ended+old' }, 'track_data_finalized', 'started', 'playing');
+    assert.ok(f.acceptedBySDK((await f.socketCommand(previous)).prev_state_ref, current));
+    const paused = { ...previous, paused: true };
+    assert.deepEqual((await f.socketCommand(paused)).prev_state_ref, paused);
+});
+
+test('internal state lookup follows the updated machine without changing another track', async () => {
+    const f = replacementFixture();
+    const current = await advanceMusic(f, f.client, 'started_playing', 'started', 'playing');
+    await f.getStates(current.state_machine_id, current.state_id);
+    assert.deepEqual(f.requests.at(-1).body.state_ref,
+        { state_machine_id: 'started', state_id: 'playing', paused: false });
+    await f.getStates(current.state_machine_id, '_future_+another+other');
+    assert.deepEqual(f.requests.at(-1).body.state_ref,
+        { state_machine_id: 'another', state_id: 'other', paused: false });
 });

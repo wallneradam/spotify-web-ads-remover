@@ -261,6 +261,41 @@ async function advanceMusic(f, client, source, machine, stateID) {
         state_id: update.state_machine.states[2].state_id, paused: false };
 }
 
+test('switching playlists after an ad keeps the new target and translates only the predecessor', async () => {
+    const { context, current, headers } = fixture();
+    headers.resolve({ status: 200, json: async () => ({
+        state_machine: current, updated_state_ref: { state_index: 0 }
+    }) });
+    const skipped = await context.manipulateStateMachine(current, 0, false);
+    const next = skipped.states[1];
+    assert.equal(skipped.tracks[next.track].metadata.uri, 'spotify:track:next');
+    assert.equal(next.state_id, '_future_+future+next');
+
+    const f = replacementFixture();
+    const ref = { state_machine_id: skipped.state_machine_id, state_id: next.state_id, paused: false };
+    const playing = await advanceMusic(f, ref, 'started_playing', 'active', 'song');
+    const previous = { state_machine_id: 'active', state_id: 'song', paused: false };
+    const change = f.command(previous);
+    change.state_machine.tracks[0].metadata.uri = 'spotify:track:other-playlist';
+    const switched = await f.socketCommand(previous, change);
+    assert.ok(f.acceptedBySDK(switched.prev_state_ref, playing));
+    assert.deepEqual(switched.state_machine, change.state_machine);
+    const target = { state_machine_id: 'replacement', state_id: 'next-2', paused: false };
+    await f.fetchState(target, 'started_playing');
+    assert.deepEqual(f.requests.at(-1).body.state_ref, target);
+});
+
+test('incomplete future IDs pass through without overwriting the playback reference', async () => {
+    const f = replacementFixture();
+    for (const id of ['_future_++song', '_future_+machine+', '_future_+machine']) {
+        const ref = { ...f.client, state_id: id };
+        const updated = await advanceMusic(f, ref, 'started_playing', 'started', 'playing');
+        assert.deepEqual(f.requests.at(-1).body.state_ref, ref);
+        await f.fetchState(updated);
+        assert.deepEqual(f.requests.at(-1).body.state_ref, updated);
+    }
+});
+
 test('Pause after an ad and two music updates matches the SDK without conflict or reload', async () => {
     const f = replacementFixture();
     const started = await advanceMusic(f, f.client, 'started_playing', 'started', 'playing');
